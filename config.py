@@ -193,3 +193,9 @@ ACTIVE_CRATE_FILE = PROJECT_ROOT / ".cache" / "active_crate"
 # re-check). Persisted like the active crate so it survives restarts.
 PROFILE_FILE = PROJECT_ROOT / ".cache" / "assistant_profile.json"
 
+# Where spotipy caches the Spotify OAuth token (spotify.py). Lives beside the
+# other per-install state in .cache/ (gitignored): the browser authorization
+# runs ONCE, then this file keeps playlist creation silent across restarts.
+# Credentials themselves stay in .env (SPOTIFY_*), read lazily by spotify.py.
+SPOTIFY_TOKEN_CACHE = PROJECT_ROOT / ".cache" / "spotify_token"
+
