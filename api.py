@@ -52,7 +52,9 @@ import crate
 import analyze
 import discogs
 import enrich
+import export
 import listener
+import spotify
 from recorder import ENGINE, CaptureBusyError
 from assistant import agent as assistant_agent
 from assistant import models as assistant_models
@@ -1391,6 +1393,127 @@ def rename_session_route(session_id: str, body: RenameBody):
     if not ok:
         raise HTTPException(409, f"a session named '{name}' already exists")
     return {"session_id": session_id, "name": name}
+
+
+# ════════════════════════════════════════════════════════════
+#  EASYLIST / EXPORT — Spotify playlist + tracklist download
+#  (only where tracks live: crates and sessions)
+# ════════════════════════════════════════════════════════════
+class EasylistBody(BaseModel):
+    """Optional overrides for the created playlist. `name` defaults to the
+    crate/session name, so the button works with an empty body."""
+    name: "str | None" = Field(default=None, min_length=1, max_length=100)
+    public: bool = False
+    description: str = ""
+
+
+@app.get("/spotify/status")
+def spotify_status():
+    """Whether Spotify credentials are configured — drives the UI button state
+    (the easylist actions are blocked with 503 until SPOTIFY_* is set)."""
+    return {"configured": spotify.is_configured()}
+
+
+def _crate_filenames(crate_id: str) -> tuple:
+    """(crate row, ordered filenames) for a crate, or 404/503 (route helper).
+
+    Order = the crate page's listing order (list_tracks: newest first)."""
+    try:
+        row = database.get_crate(crate_id)
+        if row is None:
+            raise HTTPException(404, "no such crate")
+        rows = database.list_tracks(crate_id=str(row["crate_id"]))
+    except database.DBUnavailableError as e:
+        raise HTTPException(503, str(e))
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(404, "no such crate")
+    return row, [r["filename"] for r in rows]
+
+
+def _session_filenames(session_id: str) -> tuple:
+    """(session row, ordered filenames) for a session, or 404/503 (route helper).
+
+    Order = set order (position ASC). A slot whose track was later deleted has
+    filename None — kept here; spotify/export skip and count it."""
+    try:
+        s = database.get_session(session_id)
+    except database.DBUnavailableError as e:
+        raise HTTPException(503, str(e))
+    except Exception:
+        raise HTTPException(404, "no such session")
+    return s, [t.get("filename") for t in s.get("tracklist", [])]
+
+
+def _spotify_playlist_or_error(name: str, filenames: list,
+                               body: EasylistBody) -> dict:
+    """Shared easylist call: config gate + SpotifyError → HTTP status mapping."""
+    if not spotify.is_configured():
+        raise HTTPException(503, spotify.NOT_CONFIGURED_MSG)
+    if not any(filenames):
+        raise HTTPException(422, "no tracks to add")
+    try:
+        return spotify.playlist_from_filenames(
+            body.name or name, filenames,
+            public=body.public, description=body.description)
+    except RuntimeError:
+        raise HTTPException(503, spotify.NOT_CONFIGURED_MSG)
+    except spotify.SpotifyError as e:
+        status = e.status if e.status and 400 <= e.status < 600 else 502
+        raise HTTPException(status, str(e))
+
+
+def _export_response(name: str, filenames: list, fmt: str) -> Response:
+    """Shared export call: serialise + download headers; 422 on a bad format."""
+    fmt = (fmt or "csv").lower().strip()
+    try:
+        payload = export.tracks_to_file(export.rows_from_filenames(filenames), fmt)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    return Response(
+        content=payload,
+        media_type=export.EXPORT_FORMATS[fmt][0],
+        headers={"Content-Disposition":
+                 f'attachment; filename="{export.export_filename(name, fmt)}"'})
+
+
+@app.post("/crates/{crate_id}/easylist", status_code=201)
+def crate_easylist(crate_id: str, body: "EasylistBody | None" = None):
+    """Create a Spotify playlist from the crate's tracks, in crate order.
+
+    503 until SPOTIFY_* is configured; the report never aborts on a missed
+    match (added / not_found / skipped, easylist semantics)."""
+    row, filenames = _crate_filenames(crate_id)
+    return _spotify_playlist_or_error(row["name"], filenames,
+                                      body or EasylistBody())
+
+
+@app.get("/crates/{crate_id}/export")
+def crate_export(crate_id: str, format: str = "csv"):
+    """Download the crate's tracklist as csv/tsv/xlsx/json (artist/track
+    columns, easylist-importable). Needs no Spotify credentials."""
+    row, filenames = _crate_filenames(crate_id)
+    return _export_response(row["name"], filenames, format)
+
+
+@app.post("/sessions/{session_id}/easylist", status_code=201)
+def session_easylist(session_id: str, body: "EasylistBody | None" = None):
+    """Create a Spotify playlist from a session's tracklist, in set order."""
+    s, filenames = _session_filenames(session_id)
+    default_name = s.get("name") or \
+        f"The Crate session {str(s['started_at'])[:10]}"
+    return _spotify_playlist_or_error(default_name, filenames,
+                                      body or EasylistBody())
+
+
+@app.get("/sessions/{session_id}/export")
+def session_export(session_id: str, format: str = "csv"):
+    """Download a session's tracklist as csv/tsv/xlsx/json, in set order."""
+    s, filenames = _session_filenames(session_id)
+    default_name = s.get("name") or \
+        f"The Crate session {str(s['started_at'])[:10]}"
+    return _export_response(default_name, filenames, format)
 
 
 # ════════════════════════════════════════════════════════════

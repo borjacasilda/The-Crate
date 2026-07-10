@@ -59,6 +59,17 @@ NOT_CONFIGURED_MSG = (
 )
 
 
+class SpotifyError(Exception):
+    """Normalised Spotify failure, so callers never import spotipy.
+
+    `status` carries the upstream HTTP status when there is one (429 quota,
+    403 scope, …) — the API layer forwards it; None means auth/transport."""
+
+    def __init__(self, message: str, status: "int | None" = None):
+        super().__init__(message)
+        self.status = status
+
+
 def _credentials() -> tuple:
     """Client id/secret, read lazily so import order never decides if they are
     set (.env is loaded by database.py at import — same pattern as discogs.py)."""
@@ -199,9 +210,10 @@ def playlist_from_filenames(name: str, filenames: list, *,
     Returns a JSON-serialisable dict:
         {"playlist": {...}, "added": [...], "not_found": [...],
          "added_count": n, "not_found_count": n, "skipped": n}
-    Raises RuntimeError("spotify-not-configured") without credentials;
-    spotipy.SpotifyException propagates for the API layer to map to a status.
+    Raises RuntimeError("spotify-not-configured") without credentials, and
+    SpotifyError for upstream failures (status attached when Spotify sent one).
     """
+    import spotipy
     sp = _client()
     queries, skipped = [], 0
     for fn in filenames:
@@ -210,13 +222,19 @@ def playlist_from_filenames(name: str, filenames: list, *,
             skipped += 1
             continue
         queries.append((artist, title))
-    matched, not_found = _resolve_parallel(sp, queries)
-    data = sp.current_user_playlist_create(
-        name=name, public=public, description=description)
-    playlist_id = data["id"]
-    uris = [m["uri"] for m in matched]
-    for start in range(0, len(uris), _ADD_TRACKS_BATCH):
-        sp.playlist_add_items(playlist_id, uris[start:start + _ADD_TRACKS_BATCH])
+    try:
+        matched, not_found = _resolve_parallel(sp, queries)
+        data = sp.current_user_playlist_create(
+            name=name, public=public, description=description)
+        playlist_id = data["id"]
+        uris = [m["uri"] for m in matched]
+        for start in range(0, len(uris), _ADD_TRACKS_BATCH):
+            sp.playlist_add_items(playlist_id,
+                                  uris[start:start + _ADD_TRACKS_BATCH])
+    except spotipy.SpotifyException as exc:
+        raise SpotifyError(exc.msg or str(exc), exc.http_status) from exc
+    except spotipy.oauth2.SpotifyOauthError as exc:
+        raise SpotifyError(f"Spotify authorization failed: {exc}") from exc
     logger.info("spotify playlist '%s': %d added, %d not found, %d skipped",
                 name, len(matched), len(not_found), skipped)
     return {
