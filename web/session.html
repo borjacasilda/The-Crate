@@ -23,6 +23,19 @@
 <h1 id="name">…</h1>
 <div class="meta" id="meta"></div>
 
+<div class="actions">
+  <div class="menu" id="exportMenu">
+    <button class="btn" id="exportBtn" title="Download this session's tracklist in set order (artist/track columns — re-importable in easylist or any spreadsheet)">Export ▾</button>
+    <div class="menu-list">
+      <button data-fmt="csv">CSV</button>
+      <button data-fmt="tsv">TSV</button>
+      <button data-fmt="xlsx">XLSX</button>
+      <button data-fmt="json">JSON</button>
+    </div>
+  </div>
+  <button class="btn" id="spotifyBtn" title="Create a Spotify playlist from this session's tracklist, in set order">Spotify playlist</button>
+</div>
+
 <table id="tl"><thead>
 <tr><th></th><th class="cover"></th><th>#</th><th>Time</th><th>Artist</th><th>Track</th><th>EP</th><th class="key num">KEY</th><th>Method</th><th>Mix</th></tr>
 </thead><tbody></tbody></table>
@@ -102,6 +115,45 @@ async function saveName(trackId, filename){
   document.querySelector('#tl tbody').innerHTML = '';
   await load();
 }
+
+/* ── Export tracklist + Spotify playlist (easylist) — same actions as the crate page ── */
+const exMenu = document.getElementById('exportMenu');
+document.getElementById('exportBtn').onclick = e => { e.stopPropagation(); exMenu.classList.toggle('open'); };
+document.addEventListener('click', e => { if (!exMenu.contains(e.target)) exMenu.classList.remove('open'); });
+exMenu.querySelectorAll('[data-fmt]').forEach(b => b.onclick = () => {
+  exMenu.classList.remove('open');
+  // Content-Disposition: attachment — the browser downloads, the page stays.
+  location.href = `/sessions/${SID}/export?format=${b.dataset.fmt}`;
+});
+
+/* The Spotify button mirrors the API gate: without SPOTIFY_* credentials the
+   endpoint answers 503, so the button is disabled with the reason up front. */
+const spotifyBtn = document.getElementById('spotifyBtn');
+j('/spotify/status').then(s => {
+  if (!s.configured){
+    spotifyBtn.disabled = true;
+    spotifyBtn.title = 'Set SPOTIFY_CLIENT_ID / SPOTIFY_CLIENT_SECRET in .env to enable (see .env.example)';
+  }
+}).catch(() => {});
+spotifyBtn.onclick = async () => {
+  const name = document.getElementById('name').textContent;
+  const ok = await confirmDialog({
+    title: 'Create Spotify playlist?',
+    body: `Creates "${name}" in your Spotify account from this session's tracklist ` +
+          `(matched by artist + title, in set order). Unmatched tracks are reported, not added.`,
+    confirmLabel: 'Create' });
+  if (!ok) return;
+  toast('Creating playlist — matching tracks on Spotify…');
+  try {
+    const r = await post(`/sessions/${SID}/easylist`, {});
+    toast(`Playlist created — ${r.added_count} added, ${r.not_found_count} not found`, { ms: 6000 });
+    if (r.playlist && r.playlist.url) window.open(r.playlist.url, '_blank');
+  } catch(e){
+    let msg = e.message;
+    try { msg = JSON.parse(e.message).detail || msg; } catch(_){ }
+    toast('Spotify playlist failed: ' + msg, { type: 'bad', ms: 6000 });
+  }
+};
 
 if (!SID){ document.getElementById('err').textContent = 'Missing ?id=<session> in the URL.'; }
 else { load().catch(e => document.getElementById('err').textContent = 'Error: ' + e.message); }
