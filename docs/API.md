@@ -32,6 +32,14 @@ groups.
 | `POST` | `/import` | Upload + ingest audio files |
 | `GET` | `/tracks/{id}/audio`, `/waveform`, `/cover` | Stream preview / waveform / cover art |
 
+## Easylist & export (crates AND sessions — wherever tracks live)
+
+| Method | Route | Purpose |
+|--------|-------|---------|
+| `POST` | `/crates/{id}/easylist`, `/sessions/{id}/easylist` | Create a Spotify playlist from the tracklist, in order (503 until `SPOTIPY_*` is configured) |
+| `GET` | `/crates/{id}/export?format=`, `/sessions/{id}/export?format=` | Download the tracklist as `csv`/`tsv`/`xlsx`/`json` — artist / track / ep / label / bpm / key |
+| `GET` | `/spotify/status` | Whether Spotify credentials are configured |
+
 ## Recommendations & analysis
 
 | Method | Route | Purpose |

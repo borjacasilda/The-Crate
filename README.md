@@ -42,8 +42,13 @@ and private.
 - **Crates** ("maletas"): organise tracks into sets; one master library holds everything.
 - **Sessions**: log a live set, review it, and rate each mix.
 - **Discogs enrichment** (optional): cover art, label, year, styles.
+- **Tracklist export**: download any crate or session as csv/tsv/xlsx/json
+  (artist / track / ep / label / bpm / key), re-importable in
+  [easylist](https://github.com/borjacasilda/easylist) or any spreadsheet.
+- **Spotify playlists** (optional): one click turns a crate or a recorded session
+  into a Spotify playlist, in order — unmatched tracks are reported, never guessed.
 - **Local AI assistant** (optional): a terse, data-engine-style curator over your library.
-- **MCP server**: 27 tools exposing per-track analysis, harmonic matching, and more.
+- **MCP server**: 29 tools exposing per-track analysis, harmonic matching, and more.
 
 ## How it works
 
@@ -134,6 +139,10 @@ local development — no editing required to get started. Beyond that:
   placeholder so the app still starts out of the box.
 - **`DISCOGS_ACCESS_TOKEN`** *(optional)* — only for cover-art / label enrichment. Get one
   at <https://www.discogs.com/settings/developers>; the app runs fine without it.
+- **`SPOTIPY_CLIENT_ID` / `SPOTIPY_CLIENT_SECRET`** *(optional)* — only for creating
+  Spotify playlists from a crate/session. Create an app at
+  <https://developer.spotify.com/dashboard>; without the keys the Spotify button stays
+  disabled and everything else (including tracklist export) works normally.
 - **No cloud accounts, paid services or external API keys are required.** The AI assistant
   runs locally through [Ollama](https://ollama.com/) — nothing leaves your machine.
 

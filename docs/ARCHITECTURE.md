@@ -30,6 +30,7 @@ asset routes depend on it.)
 | `database.py` | All SQL; idempotent schema applied on startup; pgvector HNSW indexes |
 | `listener.py`, `fingerprint.py`, `recorder.py` | Live recognition + recording |
 | `discogs.py`, `enrich.py` | Optional Discogs metadata / cover enrichment |
+| `spotify.py`, `export.py` | Optional Spotify playlists (easylist port) + tracklist file export |
 | `assistant/` | PydanticAI tool-agent over Ollama + a text-RAG knowledge base |
 | `api.py`, `web/` | FastAPI JSON API + vanilla-JS UI (Live Mode, assistant over SSE) |
 | `mcp_server.py` | The engine exposed over the Model Context Protocol |

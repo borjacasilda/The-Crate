@@ -127,6 +127,22 @@ Nothing is sent to the cloud; the model runs locally.
 3. Restart the server. The **Enrich** button on a crate now pulls cover art,
    label, year, and styles.
 
+## Optional — Spotify playlists (easylist)
+
+Turn any crate or recorded session into a Spotify playlist, in order.
+(The **Export ▾** button — csv/tsv/xlsx/json tracklists — needs none of this.)
+
+1. Create an app at <https://developer.spotify.com/dashboard> and add
+   `http://127.0.0.1:8888/callback` as a *Redirect URI* in its settings.
+2. In `.env`, uncomment and fill `SPOTIPY_CLIENT_ID`, `SPOTIPY_CLIENT_SECRET`
+   and `SPOTIPY_REDIRECT_URI`.
+3. Restart the server. The **Spotify playlist** button on a crate/session is
+   now active; the first use opens the browser once to authorize (the token is
+   then cached in `.cache/` and refreshed silently).
+
+Tracks are matched by the "Artist - Title" in their filename; anything Spotify
+cannot match is reported in the result, never guessed.
+
 ---
 
 ## Verify your setup
