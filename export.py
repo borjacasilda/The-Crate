@@ -1,18 +1,19 @@
 """
-export.py — tracklist file serialisation (the easylist contract).
+export.py — tracklist file serialisation (easylist-compatible, DJ-enriched).
 
 Turns a list of crate/session tracks into a downloadable file: csv, tsv, xlsx
-or json. The column contract is deliberately the one easylist
-(github.com/borjacasilda/easylist) reads back: first column artist, second
-column track, header row included — so a file exported here can be bulk-imported
-into easylist (or any spreadsheet) as-is.
+or json. Columns: artist, track, ep, label, bpm, key. The FIRST TWO columns
+keep easylist's positional contract (first column artist, second column track,
+header row included) so a file exported here still bulk-imports into easylist
+(github.com/borjacasilda/easylist) as-is; the extra columns carry what a DJ
+actually reads off a tracklist (EP tag, Discogs label, BPM, Camelot key).
 
-This module never touches Spotify or the database: it takes filenames (or
-already-parsed rows) and returns bytes. The filename → (artist, title) split is
-the same contract as enrich._parse and the UI's parseLabel ("Artist - Track
-[EP].ext"; the [bracket] is an EP/label tag, dropped here). It is re-implemented
-rather than imported from enrich so this module (and its tests) never drags the
-heavy analyze/TF import chain.
+This module never touches Spotify or the database: it takes DB-shaped track
+rows (plus an optional track_id→discogs map for the label) and returns bytes,
+so it stays importable/testable offline. The filename → artist/track/[EP]
+split is the same contract as enrich._parse and the UI's parseLabel
+("Artist - Track [EP].ext"). It is re-implemented rather than imported from
+enrich so this module never drags the heavy analyze/TF import chain.
 """
 import csv
 import io
@@ -29,6 +30,10 @@ EXPORT_FORMATS: "dict[str, tuple]" = {
     ),
     "json": ("application/json", "json"),
 }
+
+# Column order of every export. artist/track FIRST is load-bearing (easylist's
+# positional import reads columns 1-2); the rest is DJ-facing metadata.
+EXPORT_COLUMNS: tuple = ("artist", "track", "ep", "label", "bpm", "key")
 
 
 def parse_artist_title(filename: str) -> tuple:
@@ -47,23 +52,56 @@ def parse_artist_title(filename: str) -> tuple:
     return (name[:i].strip(), name[i + 3:].strip())
 
 
-def rows_from_filenames(filenames: list) -> list:
-    """Shape filenames into export rows [{'artist': ..., 'track': ...}], in order.
+def _parse_ep(filename: str) -> str:
+    """The [bracketed] EP/label tag from a filename, or '' (UI parseLabel rule)."""
+    m = re.search(r"\[(.+?)\]", filename or "")
+    return m.group(1).strip() if m else ""
 
-    Nameless entries (a session slot whose track was later deleted) are skipped —
-    there is nothing to write for them; callers report the skip count themselves.
+
+def row_from_track(filename: str, features: "dict | None" = None,
+                   label: "str | None" = None) -> dict:
+    """One export row (EXPORT_COLUMNS) from a track's stored data.
+
+    `features` is the tracks.features JSONB (bpm + camelot live there);
+    `label` comes from the Discogs enrichment. Missing data → empty cells,
+    never a crash: level-1 / unenriched tracks must export fine.
     """
+    artist, title = parse_artist_title(filename)
+    feats = features or {}
+    bpm = feats.get("bpm")
+    return {
+        "artist": artist,
+        "track": title,
+        "ep": _parse_ep(filename),
+        "label": label or "",
+        # One decimal, like the UI's BPM column — the raw float is noise here.
+        "bpm": round(float(bpm), 1) if bpm else "",
+        "key": feats.get("camelot") or "",
+    }
+
+
+def rows_from_tracks(track_rows: list, labels_by_id: "dict | None" = None) -> list:
+    """Shape DB track rows into export rows, in the given order.
+
+    `track_rows` are dicts with filename / track_id / features (what
+    database.list_tracks returns); `labels_by_id` maps str(track_id) → the
+    track's Discogs dict (database.track_discogs_map) for the label column.
+    Nameless entries (a session slot whose track was later deleted) are
+    skipped — there is nothing to write for them.
+    """
+    labels_by_id = labels_by_id or {}
     rows = []
-    for fn in filenames:
-        if not fn:
+    for r in track_rows:
+        if not r.get("filename"):
             continue
-        artist, title = parse_artist_title(fn)
-        rows.append({"artist": artist, "track": title})
+        d = labels_by_id.get(str(r.get("track_id"))) or {}
+        rows.append(row_from_track(r["filename"], r.get("features"),
+                                   d.get("label")))
     return rows
 
 
 def tracks_to_file(rows: list, fmt: str) -> bytes:
-    """Serialize rows into file bytes with artist/track columns (header included).
+    """Serialize rows into file bytes (EXPORT_COLUMNS order, header included).
 
     Raises ValueError on unknown formats — the API maps it to 422, the MCP tool
     to its error envelope.
@@ -79,16 +117,16 @@ def tracks_to_file(rows: list, fmt: str) -> bytes:
         buf = io.StringIO()
         writer = csv.writer(buf, delimiter="\t" if fmt == "tsv" else ",",
                             lineterminator="\n")
-        writer.writerow(["artist", "track"])
-        writer.writerows((r["artist"], r["track"]) for r in rows)
+        writer.writerow(EXPORT_COLUMNS)
+        writer.writerows([r.get(c, "") for c in EXPORT_COLUMNS] for r in rows)
         return buf.getvalue().encode("utf-8")
     # xlsx — openpyxl only here, so csv/json exports never need it loaded.
     from openpyxl import Workbook
     wb = Workbook()
     ws = wb.active
-    ws.append(["artist", "track"])
+    ws.append(list(EXPORT_COLUMNS))
     for r in rows:
-        ws.append([r["artist"], r["track"]])
+        ws.append([r.get(c, "") for c in EXPORT_COLUMNS])
     out = io.BytesIO()
     wb.save(out)
     return out.getvalue()

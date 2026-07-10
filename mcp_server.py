@@ -1464,9 +1464,10 @@ def _export_tracks_impl(fmt, crate, output_path) -> dict:
     crate_name, rows, err = _crate_export_rows(crate)
     if err:
         return err
+    dmap = database.track_discogs_map(
+        [str(r["track_id"]) for r in rows if r.get("track_id")])
     try:
-        payload = export.tracks_to_file(
-            export.rows_from_filenames([r["filename"] for r in rows]), fmt)
+        payload = export.tracks_to_file(export.rows_from_tracks(rows, dmap), fmt)
     except ValueError as e:
         return _error(str(e))
     default_name = export.export_filename(crate_name, fmt)
@@ -1483,7 +1484,7 @@ def _export_tracks_impl(fmt, crate, output_path) -> dict:
     except OSError as e:
         return _error(f"Could not write '{path}': {e}")
     return {"success": True, "path": str(path), "format": fmt,
-            "tracks": len(rows), "columns": ["artist", "track"]}
+            "tracks": len(rows), "columns": list(export.EXPORT_COLUMNS)}
 
 
 @mcp.tool()
@@ -1497,7 +1498,7 @@ async def easylist_playlist(
     Searches each track's "Artist - Title" on Spotify (strict match), creates the
     playlist and adds every match in order. Never aborts on a missed match: the report
     lists added, not_found (rows flagged rate_limited hit the API quota — retry later,
-    they may exist) and skipped (unparseable filenames). Needs SPOTIFY_* credentials in
+    they may exist) and skipped (unparseable filenames). Needs SPOTIPY_* credentials in
     .env (see .env.example) — without them this returns a not-configured error while
     export_tracks keeps working. The FIRST use opens a browser once to authorize.
     Scoped to `crate` (default: the server's active crate). Requires the library
@@ -1514,12 +1515,14 @@ async def export_tracks(
     crate: Annotated[Optional[str], Field(description=_CRATE_DESC)] = None,
     output_path: Annotated[Optional[str], Field(description="Where to write the file (path or existing directory). Omit for the system temp directory.")] = None,
 ) -> dict:
-    """Export the crate's tracklist to a file (artist/track columns, header row).
+    """Export the crate's tracklist to a file (artist/track/ep/label/bpm/key columns).
 
-    Writes csv/tsv/xlsx/json in the crate's listing order and returns the file path —
-    the column contract is easylist's, so the file bulk-imports there (or opens in any
-    spreadsheet). Needs NO Spotify credentials. Scoped to `crate` (default: the
-    server's active crate). Requires the library database."""
+    Writes csv/tsv/xlsx/json in the crate's listing order and returns the file path.
+    The first two columns keep easylist's positional contract, so the file bulk-imports
+    there (or opens in any spreadsheet); ep/label/bpm/key carry the DJ-facing metadata
+    (label needs Discogs enrichment, bpm/key need analysis — blank otherwise). Needs NO
+    Spotify credentials. Scoped to `crate` (default: the server's active crate).
+    Requires the library database."""
     try:
         return await _run(_export_tracks_impl, format, crate, output_path)
     except Exception as e:

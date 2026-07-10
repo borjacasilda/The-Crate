@@ -9,8 +9,9 @@ Covers the two features added on the `developing` branch, offline:
 
     Test 2 — test_export_formats()
         export.tracks_to_file round-trips through all four formats
-        (csv/tsv/xlsx/json), keeps easylist's positional artist/track
-        contract, rejects unknown formats, sanitises attachment names.
+        (csv/tsv/xlsx/json) with the artist/track/ep/label/bpm/key columns,
+        keeps easylist's positional artist/track prefix, rejects unknown
+        formats, sanitises attachment names.
 
     Test 3 — test_spotify_playlist()
         spotify.playlist_from_filenames against a FAKE spotipy client:
@@ -104,17 +105,20 @@ class FakeSp429(FakeSp):
 
 @contextlib.contextmanager
 def _spotify_env(configured=True, sp=None):
-    """Force the Spotify config state + inject a fake client; always restore."""
-    keys = ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET")
+    """Force the Spotify config state + inject a fake client; always restore.
+
+    BOTH accepted prefixes (SPOTIPY_* canonical, SPOTIFY_* alias) are saved and
+    cleared, so the test outcome never depends on real credentials in .env."""
+    keys = ("SPOTIPY_CLIENT_ID", "SPOTIPY_CLIENT_SECRET",
+            "SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET")
     saved = {k: os.environ.get(k) for k in keys}
     old_sp = spotify._sp
     try:
+        for k in keys:
+            os.environ.pop(k, None)
         if configured:
-            os.environ["SPOTIFY_CLIENT_ID"] = "test-id"
-            os.environ["SPOTIFY_CLIENT_SECRET"] = "test-secret"
-        else:
-            for k in keys:
-                os.environ.pop(k, None)
+            os.environ["SPOTIPY_CLIENT_ID"] = "test-id"
+            os.environ["SPOTIPY_CLIENT_SECRET"] = "test-secret"
         spotify._sp = sp
         yield
     finally:
@@ -147,27 +151,47 @@ def test_parse():
 
 
 # ── Test 2: export formats ───────────────────────────────────────────────────
+# DB-shaped rows (what database.list_tracks returns) + a Discogs label map.
+TRACK_ROWS = [
+    {"track_id": "id1", "filename": FILENAMES[0],
+     "features": {"bpm": 139.9812, "camelot": "8A"}},
+    {"track_id": "id2", "filename": FILENAMES[1],
+     "features": {"bpm": 132.44, "camelot": "5B"}},
+    {"track_id": "id3", "filename": FILENAMES[2], "features": None},
+    {"track_id": None, "filename": FILENAMES[3]},
+    {"track_id": "gone", "filename": None},        # deleted-session slot
+]
+LABELS = {"id1": {"label": "Downwards"}}
+
+
 def test_export_formats():
-    rows = export.rows_from_filenames(FILENAMES + [None])   # None slot skipped
-    assert len(rows) == 4 and rows[0] == {"artist": "Regis",
-                                          "track": "Blood Witness"}
+    cols = list(export.EXPORT_COLUMNS)
+    assert cols[:2] == ["artist", "track"]          # easylist positional prefix
+    rows = export.rows_from_tracks(TRACK_ROWS, LABELS)
+    assert len(rows) == 4                           # nameless slot skipped
+    assert rows[0] == {"artist": "Regis", "track": "Blood Witness",
+                       "ep": "Downwards", "label": "Downwards",
+                       "bpm": 140.0, "key": "8A"}
+    assert rows[2] == {"artist": "ZZUNFINDABLE", "track": "Ghost Record",
+                       "ep": "", "label": "", "bpm": "", "key": ""}
 
     parsed = list(csv.reader(io.StringIO(
         export.tracks_to_file(rows, "csv").decode("utf-8"))))
-    assert parsed[0] == ["artist", "track"]                  # header, positional
-    assert parsed[1] == ["Regis", "Blood Witness"]
-    assert parsed[4] == ["", "Untitled Dubplate"]
+    assert parsed[0] == cols                        # header row
+    assert parsed[1] == ["Regis", "Blood Witness", "Downwards", "Downwards",
+                         "140.0", "8A"]
+    assert parsed[4][:2] == ["", "Untitled Dubplate"]
 
     tsv = list(csv.reader(io.StringIO(
         export.tracks_to_file(rows, "tsv").decode("utf-8")), delimiter="\t"))
-    assert tsv[2] == ["Surgeon", "Magneze"]
+    assert tsv[2][:2] == ["Surgeon", "Magneze"] and tsv[2][5] == "5B"
 
     assert json.loads(export.tracks_to_file(rows, "json")) == rows
 
     from openpyxl import load_workbook
     ws = load_workbook(io.BytesIO(export.tracks_to_file(rows, "xlsx"))).active
     cells = [[c.value for c in r] for r in ws.iter_rows()]
-    assert cells[0] == ["artist", "track"] and cells[1][0] == "Regis"
+    assert cells[0] == cols and cells[1][0] == "Regis" and cells[1][4] == 140.0
 
     try:
         export.tracks_to_file(rows, "pdf")
@@ -177,7 +201,7 @@ def test_export_formats():
 
     assert export.export_filename("Mí Sesión! 2026", "csv").endswith(".csv")
     assert "/" not in export.export_filename("a/b", "json")
-    print("  ✓ export: csv/tsv/xlsx/json round-trip, 422-able ValueError, safe names")
+    print("  ✓ export: 6-column csv/tsv/xlsx/json round-trip, ValueError, safe names")
 
 
 # ── Test 3: playlist creation (fake client) ──────────────────────────────────
@@ -232,7 +256,7 @@ def test_mcp_tools():
     # Not-configured gate first: error envelope, never an exception.
     with _spotify_env(configured=False):
         r = asyncio.run(mcp_server.easylist_playlist())
-        assert r["success"] is False and "SPOTIFY_CLIENT_ID" in r["error"]
+        assert r["success"] is False and "SPOTIPY_CLIENT_ID" in r["error"]
 
     fake = FakeSp()
     with _spotify_env(configured=True, sp=fake):
@@ -246,7 +270,8 @@ def test_mcp_tools():
                                                  output_path=str(out)))
         assert r["success"] is True and Path(r["path"]) == out
         head = out.read_text(encoding="utf-8").splitlines()[0]
-        assert head == "artist,track"
+        assert head == ",".join(export.EXPORT_COLUMNS)
+        assert r["columns"] == list(export.EXPORT_COLUMNS)
         assert r["tracks"] == len(database.list_tracks(
             crate_id=database.active_crate_id()))
     finally:
@@ -281,13 +306,13 @@ def test_api_routes():
         r = client.get(f"/crates/{cid}/export?format=csv")
         assert r.status_code == 200 and r.headers["content-type"].startswith("text/csv")
         assert "attachment" in r.headers["content-disposition"]
-        assert r.text.splitlines()[0] == "artist,track"
+        assert r.text.splitlines()[0] == ",".join(export.EXPORT_COLUMNS)
         assert client.get(f"/crates/{cid}/export?format=pdf").status_code == 422
         assert client.get(f"/crates/{uuid.uuid4()}/export").status_code == 404
 
         with _spotify_env(configured=False):
             r = client.post(f"/crates/{cid}/easylist", json={})
-            assert r.status_code == 503 and "SPOTIFY_CLIENT_ID" in r.json()["detail"]
+            assert r.status_code == 503 and "SPOTIPY_CLIENT_ID" in r.json()["detail"]
 
         fake = FakeSp()
         with _spotify_env(configured=True, sp=fake):

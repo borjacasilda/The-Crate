@@ -1414,8 +1414,8 @@ def spotify_status():
     return {"configured": spotify.is_configured()}
 
 
-def _crate_filenames(crate_id: str) -> tuple:
-    """(crate row, ordered filenames) for a crate, or 404/503 (route helper).
+def _crate_tracks(crate_id: str) -> tuple:
+    """(crate row, ordered track rows) for a crate, or 404/503 (route helper).
 
     Order = the crate page's listing order (list_tracks: newest first)."""
     try:
@@ -1429,7 +1429,7 @@ def _crate_filenames(crate_id: str) -> tuple:
         raise
     except Exception:
         raise HTTPException(404, "no such crate")
-    return row, [r["filename"] for r in rows]
+    return row, rows
 
 
 def _session_filenames(session_id: str) -> tuple:
@@ -1464,11 +1464,36 @@ def _spotify_playlist_or_error(name: str, filenames: list,
         raise HTTPException(status, str(e))
 
 
-def _export_response(name: str, filenames: list, fmt: str) -> Response:
+def _export_rows(track_rows: list) -> list:
+    """DB track rows → export rows (artist/track/ep/label/bpm/key).
+
+    One discogs-map read supplies the label column; features (bpm, camelot)
+    ride on the rows themselves. Shaping lives in export.rows_from_tracks."""
+    dmap = database.track_discogs_map(
+        [str(r["track_id"]) for r in track_rows if r.get("track_id")])
+    return export.rows_from_tracks(track_rows, dmap)
+
+
+def _session_track_rows(s: dict) -> list:
+    """A session's tracklist as DB-shaped track rows, in set order.
+
+    The play-log entries carry only filename/track_id, so the full rows
+    (features → bpm/key) are pulled once via list_tracks() and joined by id;
+    a since-deleted track keeps its slot with the logged filename only."""
+    by_id = {str(r["track_id"]): r for r in database.list_tracks()}
+    rows = []
+    for t in s.get("tracklist", []):
+        full = by_id.get(str(t.get("track_id"))) if t.get("track_id") else None
+        rows.append(full or {"filename": t.get("filename"),
+                             "track_id": t.get("track_id")})
+    return rows
+
+
+def _export_response(name: str, rows: list, fmt: str) -> Response:
     """Shared export call: serialise + download headers; 422 on a bad format."""
     fmt = (fmt or "csv").lower().strip()
     try:
-        payload = export.tracks_to_file(export.rows_from_filenames(filenames), fmt)
+        payload = export.tracks_to_file(rows, fmt)
     except ValueError as e:
         raise HTTPException(422, str(e))
     return Response(
@@ -1482,19 +1507,21 @@ def _export_response(name: str, filenames: list, fmt: str) -> Response:
 def crate_easylist(crate_id: str, body: "EasylistBody | None" = None):
     """Create a Spotify playlist from the crate's tracks, in crate order.
 
-    503 until SPOTIFY_* is configured; the report never aborts on a missed
+    503 until SPOTIPY_* is configured; the report never aborts on a missed
     match (added / not_found / skipped, easylist semantics)."""
-    row, filenames = _crate_filenames(crate_id)
-    return _spotify_playlist_or_error(row["name"], filenames,
+    row, tracks = _crate_tracks(crate_id)
+    return _spotify_playlist_or_error(row["name"],
+                                      [r["filename"] for r in tracks],
                                       body or EasylistBody())
 
 
 @app.get("/crates/{crate_id}/export")
 def crate_export(crate_id: str, format: str = "csv"):
-    """Download the crate's tracklist as csv/tsv/xlsx/json (artist/track
-    columns, easylist-importable). Needs no Spotify credentials."""
-    row, filenames = _crate_filenames(crate_id)
-    return _export_response(row["name"], filenames, format)
+    """Download the crate's tracklist as csv/tsv/xlsx/json with
+    artist/track/ep/label/bpm/key columns (the first two keep easylist's
+    positional import contract). Needs no Spotify credentials."""
+    row, tracks = _crate_tracks(crate_id)
+    return _export_response(row["name"], _export_rows(tracks), format)
 
 
 @app.post("/sessions/{session_id}/easylist", status_code=201)
@@ -1509,11 +1536,13 @@ def session_easylist(session_id: str, body: "EasylistBody | None" = None):
 
 @app.get("/sessions/{session_id}/export")
 def session_export(session_id: str, format: str = "csv"):
-    """Download a session's tracklist as csv/tsv/xlsx/json, in set order."""
-    s, filenames = _session_filenames(session_id)
+    """Download a session's tracklist (set order) as csv/tsv/xlsx/json with
+    artist/track/ep/label/bpm/key columns."""
+    s, _ = _session_filenames(session_id)
     default_name = s.get("name") or \
         f"The Crate session {str(s['started_at'])[:10]}"
-    return _export_response(default_name, filenames, format)
+    return _export_response(default_name,
+                            _export_rows(_session_track_rows(s)), format)
 
 
 # ════════════════════════════════════════════════════════════

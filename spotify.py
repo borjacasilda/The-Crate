@@ -15,9 +15,11 @@ retry on 429 (longer Retry-After values mean the daily dev-mode quota — fail
 fast, never sleep for hours inside a request thread), adds batched at 100 URIs,
 and `retries=0` on the client for the same reason.
 
-Auth is the spotipy Authorization Code Flow: SPOTIFY_CLIENT_ID / _CLIENT_SECRET
-/ _REDIRECT_URI in .env (see .env.example). The FIRST playlist creation opens
-the browser once to authorize; the token is then cached at
+Auth is the spotipy Authorization Code Flow: SPOTIPY_CLIENT_ID /
+SPOTIPY_CLIENT_SECRET / SPOTIPY_REDIRECT_URI in .env (see .env.example) —
+spotipy's own variable names, so the exact same .env block works for easylist;
+the SPOTIFY_* spelling is accepted as an alias. The FIRST playlist creation
+opens the browser once to authorize; the token is then cached at
 config.SPOTIFY_TOKEN_CACHE and refreshed silently. When credentials are absent
 every call degrades to "not configured" instead of raising at import, so the
 app runs fine without Spotify (the API returns 503, the UI disables the button).
@@ -54,8 +56,8 @@ _HTTP_TIMEOUT_S = 10
 
 NOT_CONFIGURED_MSG = (
     "Spotify is not configured. Create an app at "
-    "https://developer.spotify.com/dashboard and set SPOTIFY_CLIENT_ID / "
-    "SPOTIFY_CLIENT_SECRET (see .env.example). File export works without it."
+    "https://developer.spotify.com/dashboard and set SPOTIPY_CLIENT_ID / "
+    "SPOTIPY_CLIENT_SECRET (see .env.example). File export works without it."
 )
 
 
@@ -70,11 +72,19 @@ class SpotifyError(Exception):
         self.status = status
 
 
+def _env(name: str) -> str:
+    """Read a Spotify setting lazily (import order never decides if it is set —
+    .env is loaded by database.py at import, same pattern as discogs.py).
+
+    SPOTIPY_<name> is canonical (spotipy's native names, so the same .env block
+    drives easylist too); SPOTIFY_<name> is accepted as an alias."""
+    return (os.environ.get(f"SPOTIPY_{name}", "").strip()
+            or os.environ.get(f"SPOTIFY_{name}", "").strip())
+
+
 def _credentials() -> tuple:
-    """Client id/secret, read lazily so import order never decides if they are
-    set (.env is loaded by database.py at import — same pattern as discogs.py)."""
-    return (os.environ.get("SPOTIFY_CLIENT_ID", "").strip(),
-            os.environ.get("SPOTIFY_CLIENT_SECRET", "").strip())
+    """Client id/secret pair (empty strings when unset)."""
+    return (_env("CLIENT_ID"), _env("CLIENT_SECRET"))
 
 
 def is_configured() -> bool:
@@ -108,9 +118,8 @@ def _client():
             auth = SpotifyOAuth(
                 client_id=cid,
                 client_secret=secret,
-                redirect_uri=os.environ.get(
-                    "SPOTIFY_REDIRECT_URI", DEFAULT_REDIRECT_URI).strip(),
-                scope=os.environ.get("SPOTIFY_SCOPE", "").strip() or DEFAULT_SCOPE,
+                redirect_uri=_env("REDIRECT_URI") or DEFAULT_REDIRECT_URI,
+                scope=_env("SCOPE") or DEFAULT_SCOPE,
                 cache_path=str(config.SPOTIFY_TOKEN_CACHE),
             )
             # retries=0: on 429 Spotify may answer with a Retry-After of HOURS

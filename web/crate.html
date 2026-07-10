@@ -58,7 +58,7 @@
   <a class="btn" id="sessionsBtn" href="#">Sessions</a>
   <a class="btn" id="discogsBtn" href="/discogs" title="Enrich metadata from Discogs: label, year, styles and cover art + confirm doubtful matches">Enrich</a>
   <div class="menu" id="exportMenu">
-    <button class="btn" id="exportBtn" title="Download this crate's tracklist (artist/track columns — re-importable in easylist or any spreadsheet)">Export ▾</button>
+    <button class="btn" id="exportBtn" title="Download this crate's tracklist (artist / track / ep / label / bpm / key — re-importable in easylist or any spreadsheet)">Export ▾</button>
     <div class="menu-list">
       <button data-fmt="csv">CSV</button>
       <button data-fmt="tsv">TSV</button>
@@ -341,7 +341,7 @@ exMenu.querySelectorAll('[data-fmt]').forEach(b => b.onclick = () => {
 j('/spotify/status').then(s => {
   if (!s.configured){
     $('spotifyBtn').disabled = true;
-    $('spotifyBtn').title = 'Set SPOTIFY_CLIENT_ID / SPOTIFY_CLIENT_SECRET in .env to enable (see .env.example)';
+    $('spotifyBtn').title = 'Set SPOTIPY_CLIENT_ID / SPOTIPY_CLIENT_SECRET in .env to enable (see .env.example)';
   }
 }).catch(() => {});
 $('spotifyBtn').onclick = async () => {
