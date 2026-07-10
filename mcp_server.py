@@ -97,6 +97,8 @@ from mcp.server.fastmcp import FastMCP
 
 import analyze
 import database
+import export
+import spotify
 
 logger = logging.getLogger("thecrate.mcp")
 
@@ -1417,6 +1419,114 @@ async def clear_track_cache(
 
 
 # ════════════════════════════════════════════════════════════
+#  CATEGORY 5b — EASYLIST / EXPORT (tracklist out of the crate)
+# ════════════════════════════════════════════════════════════
+def _crate_export_rows(crate) -> tuple:
+    """Resolve a crate arg to (crate name, ordered track rows, error).
+
+    Shared by the easylist/export tools: same _crate_scope contract as every
+    other library-scoped tool; order = the crate listing order (newest first),
+    matching the web UI and the HTTP routes."""
+    err = _require_db()
+    if err:
+        return None, None, err
+    _selector, crate_id, cerr = _crate_scope(crate)
+    if cerr:
+        return None, None, cerr
+    rows = database.list_tracks(crate_id=crate_id)
+    name = "The Crate"
+    if crate_id:
+        row = database.get_crate(str(crate_id))
+        if row:
+            name = row["name"]
+    return name, rows, None
+
+
+def _easylist_impl(name, crate, public) -> dict:
+    if not spotify.is_configured():
+        return _error(spotify.NOT_CONFIGURED_MSG)
+    crate_name, rows, err = _crate_export_rows(crate)
+    if err:
+        return err
+    if not rows:
+        return _error("The crate has no tracks to add. Index the crate first.")
+    try:
+        result = spotify.playlist_from_filenames(
+            name or crate_name, [r["filename"] for r in rows], public=public)
+    except RuntimeError:
+        return _error(spotify.NOT_CONFIGURED_MSG)
+    except spotify.SpotifyError as e:
+        return _error(f"Spotify error: {e}")
+    return {"success": True, **result}
+
+
+def _export_tracks_impl(fmt, crate, output_path) -> dict:
+    crate_name, rows, err = _crate_export_rows(crate)
+    if err:
+        return err
+    try:
+        payload = export.tracks_to_file(
+            export.rows_from_filenames([r["filename"] for r in rows]), fmt)
+    except ValueError as e:
+        return _error(str(e))
+    default_name = export.export_filename(crate_name, fmt)
+    if output_path:
+        path = Path(output_path).expanduser()
+        if path.is_dir():
+            path = path / default_name
+    else:
+        import tempfile
+        path = Path(tempfile.gettempdir()) / default_name
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payload)
+    except OSError as e:
+        return _error(f"Could not write '{path}': {e}")
+    return {"success": True, "path": str(path), "format": fmt,
+            "tracks": len(rows), "columns": ["artist", "track"]}
+
+
+@mcp.tool()
+async def easylist_playlist(
+    name: Annotated[Optional[str], Field(description="Playlist name. Omit to use the crate's name.")] = None,
+    crate: Annotated[Optional[str], Field(description=_CRATE_DESC)] = None,
+    public: Annotated[bool, Field(description="Create the playlist as public (default: private).")] = False,
+) -> dict:
+    """Create a Spotify playlist from the crate's tracks, in crate order (easylist).
+
+    Searches each track's "Artist - Title" on Spotify (strict match), creates the
+    playlist and adds every match in order. Never aborts on a missed match: the report
+    lists added, not_found (rows flagged rate_limited hit the API quota — retry later,
+    they may exist) and skipped (unparseable filenames). Needs SPOTIFY_* credentials in
+    .env (see .env.example) — without them this returns a not-configured error while
+    export_tracks keeps working. The FIRST use opens a browser once to authorize.
+    Scoped to `crate` (default: the server's active crate). Requires the library
+    database."""
+    try:
+        return await _run(_easylist_impl, name, crate, public)
+    except Exception as e:
+        return _error(f"Playlist creation failed: {e}")
+
+
+@mcp.tool()
+async def export_tracks(
+    format: Annotated[str, Field(description="File format: 'csv' (default), 'tsv', 'xlsx' or 'json'.")] = "csv",
+    crate: Annotated[Optional[str], Field(description=_CRATE_DESC)] = None,
+    output_path: Annotated[Optional[str], Field(description="Where to write the file (path or existing directory). Omit for the system temp directory.")] = None,
+) -> dict:
+    """Export the crate's tracklist to a file (artist/track columns, header row).
+
+    Writes csv/tsv/xlsx/json in the crate's listing order and returns the file path —
+    the column contract is easylist's, so the file bulk-imports there (or opens in any
+    spreadsheet). Needs NO Spotify credentials. Scoped to `crate` (default: the
+    server's active crate). Requires the library database."""
+    try:
+        return await _run(_export_tracks_impl, format, crate, output_path)
+    except Exception as e:
+        return _error(f"Export failed: {e}")
+
+
+# ════════════════════════════════════════════════════════════
 #  CATEGORY 6 — SESSION CONTEXT (in-memory, ephemeral)
 # ════════════════════════════════════════════════════════════
 def _session_view(s: dict) -> dict:
@@ -1703,11 +1813,12 @@ if __name__ == "__main__":
 #   thread-safe. If you ever raise max_workers, add a lock around ModelManager.get().
 #
 # ── Tool / resource / prompt inventory ───────────────────────────────────────
-#   Tools (27): analyze_track, analyze_folder, get_cached_features, is_track_cached,
+#   Tools (29): analyze_track, analyze_folder, get_cached_features, is_track_cached,
 #     get_key_analysis, get_recommendations, compare_tracks, detect_vinyl_speed_offset,
 #     find_similar, search_tracks, find_harmonic_matches, get_mix_points, build_setlist,
 #     evaluate_transition, get_mix_technique, get_emotional_profile, compare_emotional,
 #     find_by_emotion, library_overview, list_tracks, model_status, clear_track_cache,
+#     easylist_playlist, export_tracks,
 #     start_session, log_played, get_session, recommend_avoiding_session, end_session.
 #   Resources (4): thecrate://library/summary, thecrate://library/tracks,
 #     thecrate://models/status, thecrate://session/current.
