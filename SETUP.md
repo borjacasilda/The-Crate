@@ -145,6 +145,57 @@ cannot match is reported in the result, never guessed.
 
 ---
 
+## Optional — one-click launcher app (macOS)
+
+Instead of starting Docker and uvicorn by hand every time, build a small app you
+can keep in the Dock or on the Desktop:
+
+- **Double-click (not running)** — starts Docker Desktop if needed, the database
+  and the API in the background, then opens the browser. No Terminal window.
+- **Double-click (already running)** — a dialog offers **Stop server** (kills the
+  API and stops the DB container) or **Open browser**.
+
+The pieces live in [`scripts/`](scripts/):
+
+| File | Role |
+|------|------|
+| `scripts/open_thecrate.applescript` | the app source — start/stop toggle logic |
+| `scripts/start_app.sh` | boots Docker + DB + API, opens the browser |
+| `scripts/stop_app.sh` | kills the API and stops the DB container |
+
+**1. Point the script at your clone.** Edit the two lines marked `EDIT` at the top
+of the `run` handler in `scripts/open_thecrate.applescript`:
+
+```applescript
+set repoRoot to "/ABSOLUTE/PATH/TO/the-crate" -- your clone
+set apiPort to "8020"                          -- any free local port
+```
+
+(The launcher defaults to port **8020** instead of 8000 so it never fights other
+dev stacks that commonly sit on 8000 — the rest of this guide keeps using 8000
+for the manual `uvicorn` route; both are fine.)
+
+**2. Build the app** — either way works:
+
+```bash
+osacompile -o "$HOME/Desktop/The Crate.app" scripts/open_thecrate.applescript
+```
+
+or with **Automator**: File → New → **Application**, add a **Run AppleScript**
+action, and paste only the *body* of the script's `on run` handler into
+Automator's `on run {input, parameters}` … `return input` template (keep
+Automator's template lines — pasting a second `on run` handler triggers
+error -212). Save as `The Crate.app`.
+
+**3. Custom icon (optional).** Copy any image to the clipboard, right-click the
+app → **Get Info**, click the small icon at the top-left, paste (⌘V).
+
+The server's output is written to `/tmp/thecrate.log`; the API serves on
+`http://127.0.0.1:8020/crates`. To stop everything without the dialog, run
+`scripts/stop_app.sh`.
+
+---
+
 ## Verify your setup
 
 ```bash

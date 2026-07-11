@@ -129,6 +129,10 @@ uv run uvicorn api:app --host 127.0.0.1 --port 8000
 Open <http://127.0.0.1:8000/crates>. **Full, step-by-step instructions (including
 the AI assistant and troubleshooting) are in [SETUP.md](SETUP.md).**
 
+On macOS you can also build a one-click launcher app (starts Docker + DB + API and
+opens the browser, no Terminal window) from `scripts/open_thecrate.applescript` —
+see [SETUP.md → "Optional — one-click launcher app (macOS)"](SETUP.md#optional--one-click-launcher-app-macos).
+
 ## Configuration
 
 A fresh clone runs with the template as-is: `cp .env.example .env` and you're ready for
